@@ -11,6 +11,8 @@ const DEFAULT_SAVE = {
   muted: false,
   hasLaunched: false,
   hasDived: false,
+  hasSeenDemo: false,
+  hasBouncedAwning: false,
   upgrades: {
     elastic: 0,
     fold: 0,
@@ -57,6 +59,8 @@ export function loadSave() {
       muted: Boolean(parsed.muted),
       hasLaunched: Boolean(parsed.hasLaunched),
       hasDived: Boolean(parsed.hasDived),
+      hasSeenDemo: Boolean(parsed.hasSeenDemo),
+      hasBouncedAwning: Boolean(parsed.hasBouncedAwning),
       upgrades: {
         elastic: clampInt(parsed.upgrades?.elastic, 0, 20),
         fold: clampInt(parsed.upgrades?.fold, 0, 20),

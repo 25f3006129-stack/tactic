@@ -201,6 +201,8 @@ export class GouacheRenderer {
       mode,
       showDragCue,
       showDiveCue,
+      showAwningHint,
+      demoPointer,
       totalStamps,
       runStamps,
       bannerToast,
@@ -272,6 +274,9 @@ export class GouacheRenderer {
       const a = world.awnings[i];
       if (a.x + a.w < viewLeft || a.x > viewRight) continue;
       this.drawAwning(ctx, a);
+      if (showAwningHint && i === 0 && a.bounceCount === 0) {
+        this.drawAwningHint(ctx, a, time);
+      }
     }
 
     // 11. Hanging brass bells & laundry lines
@@ -305,6 +310,11 @@ export class GouacheRenderer {
     // 17. Animated first-launch drag cue directly on the slingshot
     if (showDragCue && !aiming && (mode === 'title' || mode === 'ready')) {
       this.drawDragCue(ctx, time);
+    }
+
+    // 17b. Animated demo pointer (drag & hold visualization during 4s live preview)
+    if (demoPointer && mode === 'demo') {
+      this.drawDemoPointer(ctx, demoPointer, time);
     }
 
     // 18. Foreground sea swells & foam crests
@@ -1826,9 +1836,10 @@ export class GouacheRenderer {
       ctx.fill();
     }
 
-    // Top-right (left of Mute button): Postage Stamp bank + live run gain
-    const stampRight = this.viewW - pad - 52;
-    const stampW = 108;
+    // Top-right (left of Help & Mute buttons): Postage Stamp bank + live run gain
+    const btnSpace = this.viewW < 600 ? 92 : 102;
+    const stampRight = this.viewW - pad - btnSpace;
+    const stampW = this.viewW < 600 ? 92 : 108;
     ctx.fillStyle = 'rgba(255, 248, 231, 0.92)';
     ctx.strokeStyle = PALETTE.ink;
     ctx.lineWidth = 2;
@@ -1932,6 +1943,89 @@ export class GouacheRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('HOLD TO DIVE', 8, 1);
+
+    ctx.restore();
+  }
+
+  drawAwningHint(ctx, a, time) {
+    const cx = a.x + a.w * 0.5;
+    const bounce = Math.abs(Math.sin(time * 4.2)) * 9;
+    const cy = a.y - 34 - bounce;
+
+    ctx.save();
+    // Little bouncing pill showing the striped awning acts like a spring!
+    ctx.fillStyle = 'rgba(255, 248, 231, 0.94)';
+    ctx.strokeStyle = PALETTE.ink;
+    ctx.lineWidth = 1.9;
+    ctx.beginPath();
+    ctx.roundRect(cx - 48, cy - 13, 96, 26, 13);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = PALETTE.terracotta[0];
+    ctx.font = `800 11px ${FONT_SANS}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('BOUNCE! ↑', cx, cy + 0.5);
+
+    // Cute spring chevron pointing down to the awning
+    ctx.strokeStyle = PALETTE.terracotta[0];
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - 6, cy + 18);
+    ctx.lineTo(cx, cy + 25);
+    ctx.lineTo(cx + 6, cy + 18);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  drawDemoPointer(ctx, ptr, time) {
+    ctx.save();
+    const pulse = ptr.pressing ? 0.9 + Math.sin(time * 12) * 0.08 : 1;
+    ctx.translate(ptr.x, ptr.y);
+    ctx.scale(pulse, pulse);
+
+    if (ptr.pressing) {
+      ctx.strokeStyle = PALETTE.ochre;
+      ctx.globalAlpha = 0.72;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 22 + Math.sin(time * 10) * 3, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    // Warm illustrated hand/pointer dot
+    ctx.fillStyle = PALETTE.cream;
+    ctx.strokeStyle = PALETTE.ink;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = ptr.pressing ? PALETTE.terracotta[0] : PALETTE.ochre;
+    ctx.beginPath();
+    ctx.arc(0, 0, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (ptr.label) {
+      ctx.font = `800 11px ${FONT_SANS}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const w = Math.max(82, ptr.label.length * 7.2 + 20);
+      ctx.fillStyle = 'rgba(255, 248, 231, 0.94)';
+      ctx.strokeStyle = PALETTE.ink;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(-w * 0.5, 19, w, 24, 12);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = PALETTE.ink;
+      ctx.fillText(ptr.label, 0, 31.5);
+    }
 
     ctx.restore();
   }

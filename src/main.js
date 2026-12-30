@@ -29,13 +29,22 @@ class RooftopPostGame {
     this.stats = getUpgradeStats(this.save.upgrades);
     this.parcel = createInitialParcel();
 
-    // State machine: 'title' | 'ready' | 'playing' | 'paused' | 'ended'
+    // State machine: 'demo' | 'title' | 'ready' | 'playing' | 'paused' | 'ended'
     this.mode = 'title';
     this.time = 0;
     this.timeOfDay = 0;
     this.targetTimeOfDay = 0;
     this.accumulator = 0;
     this.lastFrameTime = performance.now();
+
+    // Live 4-second auto-demo state (never fires Poki gameplayStart or modifies save!)
+    this.demoTime = 0;
+    this.demoLaunched = false;
+    this.demoStats = getUpgradeStats({ elastic: 0, fold: 0, lucky: 0 });
+    this.demoPointer = null;
+    this.demoAutoOpenGuide = true;
+    this.guideReturnMode = 'title';
+    this.deviceMode = this.detectDeviceMode();
 
     // Camera with smooth velocity look-ahead & subtle micro-shake
     this.camera = {
@@ -72,8 +81,22 @@ class RooftopPostGame {
     this.elPause = document.getElementById('pause-overlay');
     this.elEnd = document.getElementById('end-overlay');
     this.elMute = document.getElementById('mute-btn');
+    this.elHelp = document.getElementById('help-btn');
     this.elIconOn = document.getElementById('icon-sound-on');
     this.elIconOff = document.getElementById('icon-sound-off');
+
+    this.elDemoBar = document.getElementById('demo-bar');
+    this.elDemoStep = document.getElementById('demo-step');
+    this.elDemoCaption = document.getElementById('demo-caption');
+    this.elDemoSkip = document.getElementById('demo-skip');
+
+    this.elGuide = document.getElementById('guide-overlay');
+    this.elTabLaptop = document.getElementById('tab-laptop');
+    this.elTabPhone = document.getElementById('tab-phone');
+    this.elGuideLaunchAct = document.getElementById('guide-launch-act');
+    this.elGuideDiveAct = document.getElementById('guide-dive-act');
+    this.elBtnGuidePlay = document.getElementById('btn-guide-play');
+    this.elBtnGuideDemo = document.getElementById('btn-guide-demo');
 
     this.elEndHeadline = document.getElementById('end-headline');
     this.elEndDist = document.getElementById('end-dist');
@@ -94,13 +117,39 @@ class RooftopPostGame {
       lucky: document.getElementById('upg-lucky'),
     };
 
+    this.applyDeviceMode(this.deviceMode);
     this.updateMuteIcon();
     this.updateTitleBest();
     this.bindEvents();
     this.initPoki();
 
     this.resetCameraImmediate();
+    // Play a crisp ~4-second live demo automatically for 1st-time visitors!
+    if (!this.save.hasSeenDemo) {
+      this.startDemo(true);
+    }
     requestAnimationFrame((t) => this.loop(t));
+  }
+
+  detectDeviceMode() {
+    try {
+      const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+      const small = window.innerWidth <= 640;
+      return coarse || small ? 'phone' : 'laptop';
+    } catch {
+      return 'laptop';
+    }
+  }
+
+  applyDeviceMode(mode) {
+    this.deviceMode = mode === 'phone' ? 'phone' : 'laptop';
+    const isPhone = this.deviceMode === 'phone';
+    this.elTabLaptop.classList.toggle('active', !isPhone);
+    this.elTabLaptop.setAttribute('aria-selected', String(!isPhone));
+    this.elTabPhone.classList.toggle('active', isPhone);
+    this.elTabPhone.setAttribute('aria-selected', String(isPhone));
+    this.elGuideLaunchAct.textContent = isPhone ? 'Touch & drag back' : 'Click & drag back';
+    this.elGuideDiveAct.textContent = isPhone ? 'Press & hold screen' : 'Hold Click or Space';
   }
 
   async initPoki() {
@@ -134,13 +183,23 @@ class RooftopPostGame {
       }
 
       if (e.code === 'Escape' && !e.repeat) {
-        this.togglePause();
+        if (this.elGuide.classList.contains('visible')) {
+          this.closeGuide();
+        } else if (this.mode === 'demo') {
+          this.finishDemo(false);
+        } else {
+          this.togglePause();
+        }
         return;
       }
 
       if (e.code === 'Space' && !e.repeat) {
         this.audio.unlock();
-        if (this.mode === 'playing' && this.parcel.airborne) {
+        if (this.mode === 'demo') {
+          this.finishDemo(false);
+          return;
+        }
+        if (this.mode === 'playing' && this.parcel.airborne && !this.elGuide.classList.contains('visible')) {
           this.spaceHeld = true;
           this.parcel.diving = true;
           if (!this.save.hasDived) {
@@ -158,6 +217,51 @@ class RooftopPostGame {
           this.parcel.diving = false;
         }
       }
+    });
+
+    // Help / Quick Guide button
+    this.elHelp.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      this.audio.playTap();
+      if (this.elGuide.classList.contains('visible')) {
+        this.closeGuide();
+      } else {
+        this.openGuide();
+      }
+    });
+
+    // Device control tabs inside Quick Guide
+    this.elTabLaptop.addEventListener('click', () => {
+      this.audio.unlock();
+      this.audio.playTap();
+      this.applyDeviceMode('laptop');
+    });
+    this.elTabPhone.addEventListener('click', () => {
+      this.audio.unlock();
+      this.audio.playTap();
+      this.applyDeviceMode('phone');
+    });
+
+    // Quick Guide actions
+    this.elBtnGuidePlay.addEventListener('click', () => {
+      this.audio.unlock();
+      this.audio.playTap();
+      this.closeGuide();
+    });
+    this.elBtnGuideDemo.addEventListener('click', () => {
+      this.audio.unlock();
+      this.audio.playTap();
+      this.elGuide.classList.remove('visible');
+      this.startDemo(false);
+    });
+
+    // Demo Skip button
+    this.elDemoSkip.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      this.audio.playTap();
+      this.finishDemo(false);
     });
 
     // Mute toggle
@@ -234,7 +338,13 @@ class RooftopPostGame {
 
   onPointerDown(e) {
     if (e.button !== undefined && e.button !== 0) return;
+    if (this.elGuide.classList.contains('visible')) return;
     this.audio.unlock();
+
+    if (this.mode === 'demo') {
+      this.finishDemo(false);
+      return;
+    }
 
     if (this.mode === 'title' || this.mode === 'ready') {
       this.aiming = true;
@@ -359,6 +469,212 @@ class RooftopPostGame {
       this.elPause.classList.remove('visible');
       this.lastFrameTime = performance.now();
       poki.gameplayStart();
+    }
+  }
+
+  openGuide() {
+    if (this.mode === 'demo') {
+      this.finishDemo(false);
+    }
+    this.guideReturnMode = this.mode;
+    if (this.mode === 'playing') {
+      this.mode = 'paused';
+      this.parcel.diving = false;
+      this.spaceHeld = false;
+      this.audio.updateWind(0, false, false);
+      poki.gameplayStop();
+    }
+    this.applyDeviceMode(this.deviceMode);
+    this.elGuide.classList.add('visible');
+  }
+
+  closeGuide() {
+    this.elGuide.classList.remove('visible');
+    if (this.guideReturnMode === 'playing' && this.mode === 'paused') {
+      this.mode = 'playing';
+      this.lastFrameTime = performance.now();
+      poki.gameplayStart();
+    } else if (this.mode === 'title' && this.save.hasSeenDemo) {
+      this.elTitle.classList.remove('hidden');
+    }
+  }
+
+  startDemo(autoOpenGuide = true) {
+    this.elTitle.classList.add('hidden');
+    this.elEnd.classList.remove('visible');
+    this.elPause.classList.remove('visible');
+    this.elGuide.classList.remove('visible');
+
+    this.demoAutoOpenGuide = autoOpenGuide;
+    this.demoTime = 0;
+    this.demoLaunched = false;
+    this.demoPointer = null;
+    this.aiming = true;
+    this.pull = { px: 0, py: 0, mag: 0, ratio: 0 };
+    this.trajectory = [];
+
+    // Deterministic seed 1001 + base stats guarantees exact pull -> dive -> awning spring -> double bell!
+    this.world.reset(1001);
+    this.parcel = createInitialParcel();
+    this.particles = [];
+    this.popups = [];
+    this.bannerToast = null;
+    this.timeOfDay = 0;
+    this.targetTimeOfDay = 0;
+    this.mode = 'demo';
+    this.resetCameraImmediate();
+
+    this.elDemoBar.classList.add('visible');
+    this.updateDemoCaption();
+  }
+
+  updateDemoCaption() {
+    const isPhone = this.deviceMode === 'phone';
+    const t = this.demoTime;
+    if (t < 1.0) {
+      this.elDemoStep.textContent = '1/4 · AIM';
+      this.elDemoCaption.textContent = isPhone
+        ? 'Touch & drag back to launch'
+        : 'Click & drag back to launch';
+    } else if (t < 1.82) {
+      this.elDemoStep.textContent = '2/4 · DIVE';
+      this.elDemoCaption.textContent = isPhone
+        ? 'Hold screen to dive faster'
+        : 'Hold Click or Space to dive';
+    } else if (t < 2.55) {
+      this.elDemoStep.textContent = '3/4 · SPRING!';
+      this.elDemoCaption.textContent = 'Striped awnings JUMP you high!';
+    } else {
+      this.elDemoStep.textContent = '4/4 · SCORE';
+      this.elDemoCaption.textContent = 'Ring bells & glide for Stamps!';
+    }
+  }
+
+  stepDemo(dt) {
+    this.demoTime += dt;
+    const t = this.demoTime;
+    const isPhone = this.deviceMode === 'phone';
+    this.updateDemoCaption();
+
+    // Guaranteed physics-verified shot: mag=65, deg=18 -> hits awning @0.84s, rings BOTH bells @0.89s & @0.94s!
+    const targetMag = 65;
+    const targetRad = (18 * Math.PI) / 180;
+    const targetDx = -Math.cos(targetRad) * targetMag;
+    const targetDy = Math.sin(targetRad) * targetMag;
+
+    if (t < 1.0) {
+      const ease = Math.min(1, t / 0.72);
+      const s = ease * ease * (3 - 2 * ease);
+      const pull = clampPull(targetDx * s, targetDy * s);
+      this.aiming = true;
+      this.pull = pull;
+      this.parcel.x = WORLD.SLING_ORIGIN_X + pull.px * 0.66;
+      this.parcel.y = WORLD.SLING_ORIGIN_Y + pull.py * 0.66;
+      this.parcel.angle = Math.atan2(-pull.py, Math.max(8, -pull.px));
+      if (pull.mag >= PHYSICS.MIN_PULL) {
+        const vel = computeLaunchVelocity(pull, this.demoStats);
+        this.trajectory = predictTrajectory(
+          this.parcel.x,
+          this.parcel.y,
+          vel.vx,
+          vel.vy,
+          this.demoStats,
+          0.6,
+          16
+        );
+      }
+      this.demoPointer = {
+        x: this.parcel.x - 14,
+        y: this.parcel.y + 12,
+        pressing: true,
+        label: isPhone ? 'DRAG BACK' : 'CLICK & DRAG',
+      };
+      return;
+    }
+
+    if (!this.demoLaunched) {
+      this.demoLaunched = true;
+      this.aiming = false;
+      this.trajectory = [];
+      const pull = clampPull(targetDx, targetDy);
+      const vel = computeLaunchVelocity(pull, this.demoStats);
+      this.parcel.vx = vel.vx;
+      this.parcel.vy = vel.vy;
+      this.parcel.airborne = true;
+      this.parcel.angle = Math.atan2(vel.vy, vel.vx);
+      this.audio.playLaunch(vel.ratio);
+      this.camera.shakeMag = 3;
+      this.spawnBurst(this.parcel.x, this.parcel.y, PALETTE.cream, 10, 140, 0.45);
+    }
+
+    const flightT = t - 1.0;
+    const shouldDive = flightT >= 0.36 && flightT <= 0.85 && this.parcel.awningBounces === 0;
+    this.parcel.diving = shouldDive;
+
+    if (shouldDive) {
+      this.demoPointer = {
+        x: this.parcel.x + 28,
+        y: this.parcel.y + 24,
+        pressing: true,
+        label: isPhone ? 'HOLD!' : 'HOLD SPACE',
+      };
+    } else if (flightT > 0.85 && flightT < 1.35) {
+      this.demoPointer = {
+        x: this.parcel.x,
+        y: this.parcel.y - 34,
+        pressing: false,
+        label: 'RELEASE → SWOOP!',
+      };
+    } else {
+      this.demoPointer = null;
+    }
+
+    this.accumulator += dt;
+    const events = [];
+    while (this.accumulator >= PHYSICS.FIXED_DT) {
+      stepParcelPhysics(this.parcel, this.world, this.demoStats, PHYSICS.FIXED_DT, events);
+      this.accumulator -= PHYSICS.FIXED_DT;
+    }
+    if (events.length > 0) this.handlePhysicsEvents(events, true);
+
+    this.world.ensureGenerated(this.camera.x + this.renderer.viewW / this.camera.zoom + 1400);
+
+    if (t >= 3.95) {
+      this.finishDemo(this.demoAutoOpenGuide);
+    }
+  }
+
+  finishDemo(openGuideCard = false) {
+    this.elDemoBar.classList.remove('visible');
+    this.demoPointer = null;
+    this.aiming = false;
+    this.trajectory = [];
+    this.pull = { px: 0, py: 0, mag: 0, ratio: 0 };
+    this.accumulator = 0;
+
+    if (!this.save.hasSeenDemo) {
+      this.save.hasSeenDemo = true;
+      persistSave(this.save);
+    }
+
+    this.world.reset(Math.floor(Math.random() * 999999) + 1);
+    this.parcel = createInitialParcel();
+    this.particles = [];
+    this.popups = [];
+    this.bannerToast = null;
+    this.timeOfDay = 0;
+    this.targetTimeOfDay = 0;
+    this.gameplayStartedForRun = false;
+    this.mode = openGuideCard ? 'title' : 'ready';
+    this.resetCameraImmediate();
+
+    if (openGuideCard) {
+      this.elTitle.classList.remove('hidden');
+      this.guideReturnMode = 'title';
+      this.elGuide.classList.add('visible');
+    } else {
+      this.elTitle.classList.toggle('hidden', this.save.hasLaunched);
+      this.mode = this.save.hasLaunched ? 'ready' : 'title';
     }
   }
 
@@ -500,19 +816,23 @@ class RooftopPostGame {
     this.elIconOff.style.display = this.save.muted ? 'block' : 'none';
   }
 
-  handlePhysicsEvents(events) {
+  handlePhysicsEvents(events, isDemo = false) {
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       switch (ev.type) {
         case 'awning': {
+          if (!isDemo && !this.save.hasBouncedAwning) {
+            this.save.hasBouncedAwning = true;
+            persistSave(this.save);
+          }
           this.audio.playAwningBounce(ev.combo, ev.superBounce);
           this.camera.shakeMag = Math.max(this.camera.shakeMag, ev.superBounce ? 6.5 : 4.2);
           this.spawnBurst(ev.x, ev.y, PALETTE.cream, ev.superBounce ? 14 : 9, 175, 0.48);
           this.spawnBurst(ev.x, ev.y, PALETTE.ochre, ev.superBounce ? 8 : 5, 130, 0.42);
           this.spawnRing(ev.x, ev.y, PALETTE.ochre, ev.superBounce ? 28 : 20);
-          const label = ev.superBounce ? `BOING! ×${ev.combo}` : `+${ev.stamps}`;
+          const label = isDemo ? 'SPRING! ↑' : ev.superBounce ? `BOING! ×${ev.combo}` : `+${ev.stamps}`;
           this.addPopup(ev.x, ev.y - 26, label, PALETTE.ochre, ev.superBounce ? 24 : 20);
-          if (ev.superBounce) {
+          if (ev.superBounce && !isDemo) {
             this.addPopup(ev.x, ev.y - 52, `+${ev.stamps}`, PALETTE.cream, 16);
           }
           break;
@@ -527,7 +847,7 @@ class RooftopPostGame {
         }
         case 'checkpoint': {
           this.audio.playCheckpoint();
-          poki.happyTime(0.45);
+          if (!isDemo) poki.happyTime(0.45);
           this.camera.shakeMag = Math.max(this.camera.shakeMag, 5);
           // Smoothly shift Mediterranean time-of-day lighting!
           this.targetTimeOfDay = ev.index;
@@ -717,7 +1037,7 @@ class RooftopPostGame {
     const viewH = this.renderer.viewH;
     const baseScale = this.renderer.worldScale;
 
-    if (this.mode === 'title' || this.mode === 'ready') {
+    if (this.mode === 'title' || this.mode === 'ready' || (this.mode === 'demo' && !this.demoLaunched)) {
       this.camera.zoom += (baseScale - this.camera.zoom) * Math.min(1, dt * 6);
       const vw = viewW / this.camera.zoom;
       const vh = viewH / this.camera.zoom;
@@ -729,7 +1049,8 @@ class RooftopPostGame {
       // Smooth dynamic zoom-out at higher altitude/speed so players always read upcoming roofs!
       const speed = Math.hypot(this.parcel.vx, this.parcel.vy);
       const alt = Math.max(0, 320 - this.parcel.y);
-      const zoomOut = Math.min(0.24, speed / 4200 + alt / 1600);
+      const maxZoomOut = this.mode === 'demo' ? 0.30 : 0.24;
+      const zoomOut = Math.min(maxZoomOut, speed / 4200 + alt / (this.mode === 'demo' ? 1100 : 1600));
       const targetZoom = baseScale * (1 - zoomOut);
       this.camera.zoom += (targetZoom - this.camera.zoom) * Math.min(1, dt * 3.5);
 
@@ -739,11 +1060,12 @@ class RooftopPostGame {
       // Velocity-based camera look-ahead
       const lookAheadX = Math.max(70, Math.min(260, this.parcel.vx * 0.34));
       const lookAheadY = Math.max(-70, Math.min(90, this.parcel.vy * 0.14));
+      const yAnchor = this.mode === 'demo' ? 0.44 : 0.52;
       const tx = this.parcel.x + lookAheadX - vw * 0.34;
-      const ty = Math.min(WORLD.SEA_Y - vh + 58, Math.max(-180, this.parcel.y + lookAheadY - vh * 0.52));
+      const ty = Math.min(WORLD.SEA_Y - vh + 58, Math.max(-240, this.parcel.y + lookAheadY - vh * yAnchor));
 
       this.camera.x += (tx - this.camera.x) * Math.min(1, dt * 6.5);
-      this.camera.y += (ty - this.camera.y) * Math.min(1, dt * 5.2);
+      this.camera.y += (ty - this.camera.y) * Math.min(1, dt * (this.mode === 'demo' ? 8.5 : 5.2));
     }
 
     // Subtle micro-shake decay
@@ -768,14 +1090,17 @@ class RooftopPostGame {
       // Smoothly transition sky lighting between Morning -> Golden Hour -> Warm Dusk
       this.timeOfDay += (this.targetTimeOfDay - this.timeOfDay) * Math.min(1, dt * 0.72);
 
-      if (this.mode === 'playing') {
+      if (this.mode === 'demo') {
+        this.stepDemo(dt);
+        this.audio.updateWind(0, false, false);
+      } else if (this.mode === 'playing') {
         this.accumulator += dt;
         const events = [];
         while (this.accumulator >= PHYSICS.FIXED_DT) {
           stepParcelPhysics(this.parcel, this.world, this.stats, PHYSICS.FIXED_DT, events);
           this.accumulator -= PHYSICS.FIXED_DT;
         }
-        if (events.length > 0) this.handlePhysicsEvents(events);
+        if (events.length > 0) this.handlePhysicsEvents(events, false);
 
         // Stream procedural rooftops seamlessly ahead of glider
         this.world.ensureGenerated(this.camera.x + this.renderer.viewW / this.camera.zoom + 1600);
@@ -814,8 +1139,10 @@ class RooftopPostGame {
       particles: this.particles,
       popups: this.popups,
       mode: this.mode,
-      showDragCue: !this.save.hasLaunched,
+      showDragCue: !this.save.hasLaunched && !this.elGuide.classList.contains('visible'),
       showDiveCue: !this.save.hasDived,
+      showAwningHint: !this.save.hasBouncedAwning || this.mode === 'demo',
+      demoPointer: this.demoPointer,
       totalStamps: this.save.stamps,
       runStamps: liveRunStamps,
       bannerToast: this.bannerToast,
